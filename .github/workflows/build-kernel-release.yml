@@ -609,10 +609,18 @@ jobs:
               n=$((n+1))
               if [ "$n" -ge 3 ]; then
                 echo "::error::apt-get $1 failed after $n attempts"
+                if [ "$1" = install ]; then
+                  echo "apt sources on this runner:"
+                  grep -rhsE '^(deb |URIs:|Suites:)' /etc/apt/sources.list /etc/apt/sources.list.d/ || true
+                fi
                 return 1
               fi
               echo "apt-get $1 failed or stalled, retry $n/3"
               sleep 15
+              # "update" can succeed and still leave no Ubuntu packages listed, so refresh before retrying an install.
+              if [ "$1" = install ]; then
+                timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_OPTS update -qq || true
+              fi
             done
           }
           # The runner image ships third-party apt sources (Chrome, Microsoft)
@@ -1319,8 +1327,7 @@ jobs:
           |-------|----------------|------------------------------|----------|
           EOF
           
-          stock_rows=()
-          stock_note_rel=""
+          fw_rows=()
           while IFS= read -r full_key; do
             [ -z "$full_key" ] && continue
             stock_rel="-"
@@ -1388,9 +1395,8 @@ jobs:
             fi
             if [ "$stock_rel" != "-" ]; then
               banner="$stock_rel"
-              stock_rows+=("$model $full_kv")
-              stock_note_rel="$stock_rel"
             fi
+            [ "$banner" = "n/a" ] || fw_rows+=("$banner|$kernel_ver|$model|$covers")
             printf "| %s | %-16s | \`%s\` | %-48s |\n" \
               "$model_link" "$kernel_ver" "$banner" "$features_str" >> release_notes.md
           done < <(printf '%s\n' "${!device_info[@]}" | sort)
@@ -1407,10 +1413,6 @@ jobs:
 
           </details>
           EOF
-          if [ ${#stock_rows[@]} -gt 0 ]; then
-            printf '\n> [!NOTE]\n> **%s** show as stock `%s` in `uname -r` and `/proc/version` to preserve Play Integrity. The kernel itself is still the version in the file name.\n' \
-              "$(printf '%s, ' "${stock_rows[@]}" | sed 's/, $//')" "$stock_note_rel" >> release_notes.md
-          fi
           cat nomount_section.md >> release_notes.md
           [ ! -f features_section.md ] || cat features_section.md >> release_notes.md
           cat << EOF >> release_notes.md
@@ -1544,6 +1546,7 @@ jobs:
           
           EOF
           
+          python3 .github/scripts/firmware_note.py "${fw_rows[@]}" > firmware_note.md
           cat << EOF >> release_notes.md
 
           ---
@@ -1551,6 +1554,10 @@ jobs:
           EOF
           if [ -s .github/release-changelog.md ]; then
             awk -v f=.github/release-changelog.md '!d && /^---$/ { print "## 📝 What changed"; print ""; while ((getline l < f) > 0) print l; print ""; d = 1 } { print }' release_notes.md > release_notes.tmp
+            mv release_notes.tmp release_notes.md
+          fi
+          if [ -s firmware_note.md ]; then
+            awk -v f=firmware_note.md '!d && /^---$/ { while ((getline l < f) > 0) print l; d = 1 } { print }' release_notes.md > release_notes.tmp
             mv release_notes.tmp release_notes.md
           fi
           echo "--- Final Release Notes ---"
